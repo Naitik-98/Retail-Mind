@@ -1,0 +1,16 @@
+KNN (k=5)
+Accuracy: 68.25%
+              precision    recall  f1-score   support
+
+    Purchase       0.68      0.69      0.69      3000
+      Return       0.69      0.67      0.68      3000
+
+    accuracy                           0.68      6000
+   macro avg       0.68      0.68      0.68      6000
+weighted avg       0.68      0.68      0.68      6000
+
+K-value accuracy:
+K=3: 67.43%
+K=5: 68.25%
+K=7: 68.55%
+K=9: 68.82%

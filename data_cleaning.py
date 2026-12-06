@@ -1,0 +1,324 @@
+
+import pandas as pd
+import hashlib
+from pathlib import Path
+import matplotlib.pyplot as plt
+
+# ==========================================
+# 1. PROJECT PATHS
+# ==========================================
+
+BASE_DIR = Path(__file__).resolve().parent
+
+DATA_DIR = BASE_DIR / "data"
+SOURCE_EXTENSIONS = {".csv", ".xlsx", ".xls"}
+
+CLEANED_DIR = DATA_DIR / "cleaned_data"
+CLEANED_FILE = CLEANED_DIR / "cleaned_data.csv"
+
+OUTPUT_DIR = BASE_DIR / "outputs"
+
+REPORT_FILE = OUTPUT_DIR / "cleaning_report.txt"
+SUMMARY_FILE = OUTPUT_DIR / "cleaning_summary.csv"
+MISSING_PLOT = OUTPUT_DIR / "missing_values.png"
+
+
+# ==========================================
+# 2. FIND SOURCE DATASET
+# ==========================================
+
+def find_source_file():
+    """Find the single user-provided dataset in the data directory."""
+
+    if not DATA_DIR.exists():
+        raise FileNotFoundError(f"Data directory not found: {DATA_DIR}")
+
+    candidates = sorted(
+        path for path in DATA_DIR.iterdir()
+        if path.is_file()
+        and path.suffix.lower() in SOURCE_EXTENSIONS
+    )
+
+    if not candidates:
+        supported = ", ".join(sorted(SOURCE_EXTENSIONS))
+        raise FileNotFoundError(
+            f"No source dataset found in {DATA_DIR}. "
+            f"Add one of these file types: {supported}."
+        )
+
+    if len(candidates) > 1:
+        names = ", ".join(path.name for path in candidates)
+        raise ValueError(
+            "Multiple source datasets found. Keep only one dataset in "
+            f"{DATA_DIR}: {names}"
+        )
+
+    return candidates[0]
+
+def get_file_hash(file_path):
+    """Generate a fingerprint of the original dataset."""
+
+    sha256 = hashlib.sha256()
+
+    with open(file_path, "rb") as file:
+        for chunk in iter(lambda: file.read(4096), b""):
+            sha256.update(chunk)
+
+    return sha256.hexdigest()
+
+
+def load_original_data(source_file):
+    """Load a CSV or combine every sheet from an Excel workbook."""
+
+    if source_file.suffix.lower() == ".csv":
+        return pd.read_csv(source_file)
+
+    sheets = pd.read_excel(source_file, sheet_name=None)
+    return pd.concat(sheets.values(), ignore_index=True)
+
+
+# ==========================================
+# 4. CLEAN DATA
+# ==========================================
+
+def clean_data(data):
+
+    original_rows = len(data)
+    original_columns = len(data.columns)
+
+    # Standardize column names
+    data.columns = data.columns.str.strip()
+
+    # Remove completely duplicated rows
+    duplicates = data.duplicated().sum()
+    data = data.drop_duplicates().copy()
+
+    # Required columns for this project
+    required_columns = [
+        "Invoice",
+        "StockCode",
+        "Quantity",
+        "InvoiceDate",
+        "Price"
+    ]
+
+    missing_columns = [
+        col for col in required_columns
+        if col not in data.columns
+    ]
+
+    if missing_columns:
+        raise ValueError(
+            f"Required columns are missing: {missing_columns}"
+        )
+
+    # Convert numerical columns
+    data["Quantity"] = pd.to_numeric(
+        data["Quantity"], errors="coerce"
+    )
+
+    data["Price"] = pd.to_numeric(
+        data["Price"], errors="coerce"
+    )
+
+    data["TotalAmount"] = data["Quantity"] * data["Price"]
+
+    # Convert date column
+    data["InvoiceDate"] = pd.to_datetime(
+        data["InvoiceDate"], errors="coerce"
+    )
+
+    # Remove rows missing essential information
+    missing_required = data[
+        required_columns
+    ].isnull().any(axis=1).sum()
+
+    data = data.dropna(
+        subset=required_columns
+    ).copy()
+
+    # Remove invalid negative prices.
+    # Keep negative quantities because they represent returns.
+    invalid_prices = (data["Price"] < 0).sum()
+
+    data = data[data["Price"] >= 0].copy()
+
+    # Remove rows without a valid product code
+    data["StockCode"] = data["StockCode"].astype(str).str.strip()
+
+    invalid_stock_codes = (
+        data["StockCode"].eq("").sum()
+    )
+
+    data = data[data["StockCode"] != ""].copy()
+
+    # Clean text descriptions
+    if "Description" in data.columns:
+        data["Description"] = (
+            data["Description"]
+            .fillna("Unknown")
+            .astype(str)
+            .str.strip()
+        )
+
+    # ======================================
+    # 5. FEATURE ENGINEERING
+    # ======================================
+
+    data["AbsQuantity"] = data["Quantity"].abs()
+
+    data["AbsTotalAmount"] = (
+        data["Quantity"] * data["Price"]
+    ).abs()
+
+    data["Month"] = data["InvoiceDate"].dt.month
+
+    data["DayOfWeek"] = data["InvoiceDate"].dt.dayofweek
+
+    data["Hour"] = data["InvoiceDate"].dt.hour
+
+    # Target variable
+    data["TransactionType"] = data["Quantity"].apply(
+        lambda quantity: (
+            "Return" if quantity < 0 else "Purchase"
+        )
+    )
+
+    # Keep the original Quantity and other columns.
+    # The model utility can select the required features later.
+
+    cleaning_info = {
+        "Original Rows": original_rows,
+        "Original Columns": original_columns,
+        "Duplicate Rows Removed": int(duplicates),
+        "Rows Missing Required Values": int(missing_required),
+        "Rows With Negative Price Removed": int(invalid_prices),
+        "Invalid Stock Codes Removed": int(invalid_stock_codes),
+        "Final Rows": len(data),
+        "Final Columns": len(data.columns)
+    }
+
+    return data, cleaning_info
+
+
+# ==========================================
+# 6. SAVE CLEANED DATA AND EVIDENCE
+# ==========================================
+
+def save_cleaning_evidence(cleaned_data, info, current_hash, source_file):
+
+    CLEANED_DIR.mkdir(parents=True, exist_ok=True)
+    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+
+    # Save cleaned dataset separately
+    cleaned_data.to_csv(
+        CLEANED_FILE,
+        index=False
+    )
+
+    # Save source fingerprint
+    hash_file = CLEANED_DIR / "source_hash.txt"
+    hash_file.write_text(current_hash)
+
+    # Save cleaning report
+    with open(REPORT_FILE, "w", encoding="utf-8") as report:
+
+        report.write("RETAILMIND - DATA CLEANING REPORT\n")
+        report.write("=" * 40 + "\n\n")
+
+        for key, value in info.items():
+            report.write(f"{key}: {value}\n")
+
+        report.write("\nCleaning operations:\n")
+        report.write("- Standardized column names\n")
+        report.write("- Removed duplicate rows\n")
+        report.write("- Removed rows missing required values\n")
+        report.write("- Removed records with negative prices\n")
+        report.write("- Standardized product descriptions\n")
+        report.write("- Created numerical features\n")
+        report.write("- Created TransactionType target\n")
+
+        report.write(
+            "\nNegative Quantity records were retained "
+            "to represent returns.\n"
+        )
+
+    # Save summary as CSV
+    summary = pd.DataFrame(
+        list(info.items()),
+        columns=["Cleaning Metric", "Value"]
+    )
+
+    summary.to_csv(SUMMARY_FILE, index=False)
+
+    # Create missing-value comparison chart
+    original = load_original_data(source_file)
+
+    missing_before = original.isnull().sum()
+    missing_after = cleaned_data.isnull().sum()
+
+    comparison = pd.DataFrame({
+        "Before Cleaning": missing_before,
+        "After Cleaning": missing_after
+    }).fillna(0)
+
+    comparison.plot(
+        kind="bar",
+        figsize=(12, 6)
+    )
+
+    plt.title("Missing Values Before and After Cleaning")
+    plt.ylabel("Number of Missing Values")
+    plt.xlabel("Dataset Columns")
+    plt.xticks(rotation=45, ha="right")
+    plt.tight_layout()
+
+    plt.savefig(MISSING_PLOT)
+    plt.close()
+
+
+# ==========================================
+# 7. MAIN CLEANING PROCESS
+# ==========================================
+
+def main():
+
+    print("\n===== RETAILMIND DATA CLEANING =====")
+
+    try:
+        source_file = find_source_file()
+    except (FileNotFoundError, ValueError) as error:
+        print(f"ERROR: {error}")
+        return
+
+    current_hash = get_file_hash(source_file)
+    print(f"\nSource dataset: {source_file}")
+    print("Loading original dataset...")
+
+    original_data = load_original_data(source_file)
+
+    print("Cleaning dataset...")
+
+    cleaned_data, cleaning_info = clean_data(original_data)
+
+    print("Saving cleaned dataset and evidence...")
+
+    save_cleaning_evidence(
+        cleaned_data,
+        cleaning_info,
+        current_hash,
+        source_file
+    )
+
+    print("\n===== CLEANING COMPLETED =====")
+
+    print(f"Original rows: {cleaning_info['Original Rows']}")
+    print(f"Cleaned rows: {cleaning_info['Final Rows']}")
+
+    print(f"\nCleaned dataset saved at:\n{CLEANED_FILE}")
+
+    print("\nEvidence saved in outputs folder.")
+
+
+if __name__ == "__main__":
+    main()

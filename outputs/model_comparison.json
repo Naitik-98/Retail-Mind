@@ -1,0 +1,23 @@
+[
+    {
+        "model": "KNN (k=5)",
+        "accuracy": 0.6825,
+        "precision": 0.6825706142564697,
+        "recall": 0.6825,
+        "f1_score": 0.6824692965450354
+    },
+    {
+        "model": "Decision Tree (depth=15)",
+        "accuracy": 0.6971666666666667,
+        "precision": 0.6988130374296214,
+        "recall": 0.6971666666666667,
+        "f1_score": 0.6965384253417304
+    },
+    {
+        "model": "Gaussian Naive Bayes",
+        "accuracy": 0.5161666666666667,
+        "precision": 0.6921149679346253,
+        "recall": 0.5161666666666667,
+        "f1_score": 0.37249073299804925
+    }
+]

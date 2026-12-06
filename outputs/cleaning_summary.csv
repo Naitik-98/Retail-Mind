@@ -1,0 +1,9 @@
+Cleaning Metric,Value
+Original Rows,1067371
+Original Columns,8
+Duplicate Rows Removed,34335
+Rows Missing Required Values,0
+Rows With Negative Price Removed,5
+Invalid Stock Codes Removed,0
+Final Rows,1033031
+Final Columns,15
