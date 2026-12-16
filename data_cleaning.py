@@ -11,6 +11,7 @@ import matplotlib.pyplot as plt
 BASE_DIR = Path(__file__).resolve().parent
 
 DATA_DIR = BASE_DIR / "data"
+ORIGINAL_DATA_DIR = DATA_DIR / "Orginal Data"
 SOURCE_EXTENSIONS = {".csv", ".xlsx", ".xls"}
 
 CLEANED_DIR = DATA_DIR / "cleaned_data"
@@ -20,6 +21,7 @@ OUTPUT_DIR = BASE_DIR / "outputs"
 
 REPORT_FILE = OUTPUT_DIR / "cleaning_report.txt"
 SUMMARY_FILE = OUTPUT_DIR / "cleaning_summary.csv"
+COLUMN_STATS_FILE = OUTPUT_DIR / "column_statistics.csv"
 MISSING_PLOT = OUTPUT_DIR / "missing_values.png"
 
 
@@ -27,14 +29,16 @@ MISSING_PLOT = OUTPUT_DIR / "missing_values.png"
 # 2. FIND SOURCE DATASET
 # ==========================================
 
-def find_source_file():
-    """Find the single user-provided dataset in the data directory."""
+def find_source_files():
+    """Find all supported source datasets in the original-data directory."""
 
-    if not DATA_DIR.exists():
-        raise FileNotFoundError(f"Data directory not found: {DATA_DIR}")
+    if not ORIGINAL_DATA_DIR.exists():
+        raise FileNotFoundError(
+            f"Original-data directory not found: {ORIGINAL_DATA_DIR}"
+        )
 
     candidates = sorted(
-        path for path in DATA_DIR.iterdir()
+        path for path in ORIGINAL_DATA_DIR.iterdir()
         if path.is_file()
         and path.suffix.lower() in SOURCE_EXTENSIONS
     )
@@ -42,39 +46,67 @@ def find_source_file():
     if not candidates:
         supported = ", ".join(sorted(SOURCE_EXTENSIONS))
         raise FileNotFoundError(
-            f"No source dataset found in {DATA_DIR}. "
-            f"Add one of these file types: {supported}."
+            f"No source datasets found in {ORIGINAL_DATA_DIR}. "
+            f"Add one or more files with these types: {supported}."
         )
 
-    if len(candidates) > 1:
-        names = ", ".join(path.name for path in candidates)
-        raise ValueError(
-            "Multiple source datasets found. Keep only one dataset in "
-            f"{DATA_DIR}: {names}"
-        )
+    return candidates
 
-    return candidates[0]
 
-def get_file_hash(file_path):
-    """Generate a fingerprint of the original dataset."""
+def get_files_hash(file_paths):
+    """Generate a fingerprint for all source files in a stable order."""
 
     sha256 = hashlib.sha256()
-
-    with open(file_path, "rb") as file:
-        for chunk in iter(lambda: file.read(4096), b""):
-            sha256.update(chunk)
+    for file_path in sorted(file_paths):
+        sha256.update(file_path.name.encode("utf-8"))
+        with open(file_path, "rb") as file:
+            for chunk in iter(lambda: file.read(4096), b""):
+                sha256.update(chunk)
 
     return sha256.hexdigest()
 
 
-def load_original_data(source_file):
-    """Load a CSV or combine every sheet from an Excel workbook."""
+def summarize_columns(data):
+    """Return min/max/average for numeric columns and frequencies otherwise."""
 
-    if source_file.suffix.lower() == ".csv":
-        return pd.read_csv(source_file)
+    rows = []
+    for column in data.columns:
+        values = data[column].dropna()
+        if values.empty:
+            highest = lowest = average = "N/A"
+        elif pd.api.types.is_numeric_dtype(values) or pd.api.types.is_datetime64_any_dtype(values):
+            highest = values.max()
+            lowest = values.min()
+            average = values.mean()
+        else:
+            frequencies = values.value_counts()
+            highest = frequencies.index[0]
+            lowest = frequencies.index[-1]
+            average = "N/A"
 
-    sheets = pd.read_excel(source_file, sheet_name=None)
-    return pd.concat(sheets.values(), ignore_index=True)
+        rows.append({
+            "Column": column,
+            "Highest Value (or Most Frequent)": highest,
+            "Lowest Value (or Least Frequent)": lowest,
+            "Average Value": average
+        })
+
+    return pd.DataFrame(rows)
+
+
+def load_original_data(source_files):
+    """Combine every CSV and every sheet from all source workbooks."""
+
+    data_frames = []
+    for source_file in source_files:
+        if source_file.suffix.lower() == ".csv":
+            data_frames.append(pd.read_csv(source_file))
+            continue
+
+        sheets = pd.read_excel(source_file, sheet_name=None)
+        data_frames.extend(sheets.values())
+
+    return pd.concat(data_frames, ignore_index=True, sort=False)
 
 
 # ==========================================
@@ -205,7 +237,9 @@ def clean_data(data):
 # 6. SAVE CLEANED DATA AND EVIDENCE
 # ==========================================
 
-def save_cleaning_evidence(cleaned_data, info, current_hash, source_file):
+def save_cleaning_evidence(
+    cleaned_data, info, current_hash, source_files, original_data
+):
 
     CLEANED_DIR.mkdir(parents=True, exist_ok=True)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -225,6 +259,10 @@ def save_cleaning_evidence(cleaned_data, info, current_hash, source_file):
 
         report.write("RETAILMIND - DATA CLEANING REPORT\n")
         report.write("=" * 40 + "\n\n")
+        report.write("Source files merged:\n")
+        for source_file in source_files:
+            report.write(f"- {source_file.name}\n")
+        report.write("\n")
 
         for key, value in info.items():
             report.write(f"{key}: {value}\n")
@@ -243,6 +281,14 @@ def save_cleaning_evidence(cleaned_data, info, current_hash, source_file):
             "to represent returns.\n"
         )
 
+    column_statistics = summarize_columns(cleaned_data)
+    with open(REPORT_FILE, "a", encoding="utf-8") as report:
+        report.write("\nPer-column values after cleaning:\n")
+        report.write(column_statistics.to_string(index=False))
+        report.write("\n")
+
+    column_statistics.to_csv(COLUMN_STATS_FILE, index=False)
+
     # Save summary as CSV
     summary = pd.DataFrame(
         list(info.items()),
@@ -251,10 +297,8 @@ def save_cleaning_evidence(cleaned_data, info, current_hash, source_file):
 
     summary.to_csv(SUMMARY_FILE, index=False)
 
-    # Create missing-value comparison chart
-    original = load_original_data(source_file)
-
-    missing_before = original.isnull().sum()
+    # Create missing-value comparison chart using the merged source data.
+    missing_before = original_data.isnull().sum()
     missing_after = cleaned_data.isnull().sum()
 
     comparison = pd.DataFrame({
@@ -286,16 +330,19 @@ def main():
     print("\n===== RETAILMIND DATA CLEANING =====")
 
     try:
-        source_file = find_source_file()
-    except (FileNotFoundError, ValueError) as error:
+        source_files = find_source_files()
+    except FileNotFoundError as error:
         print(f"ERROR: {error}")
         return
 
-    current_hash = get_file_hash(source_file)
-    print(f"\nSource dataset: {source_file}")
-    print("Loading original dataset...")
+    current_hash = get_files_hash(source_files)
+    print(f"\nSource datasets found: {len(source_files)}")
+    for source_file in source_files:
+        print(f"- {source_file.name}")
+    print("Loading and merging source datasets...")
 
-    original_data = load_original_data(source_file)
+    original_data = load_original_data(source_files)
+    print(f"Merged source rows: {len(original_data)}")
 
     print("Cleaning dataset...")
 
@@ -307,16 +354,19 @@ def main():
         cleaned_data,
         cleaning_info,
         current_hash,
-        source_file
+        source_files,
+        original_data
     )
 
     print("\n===== CLEANING COMPLETED =====")
 
     print(f"Original rows: {cleaning_info['Original Rows']}")
     print(f"Cleaned rows: {cleaning_info['Final Rows']}")
+    print("\nPer-column values after cleaning:")
+    print(summarize_columns(cleaned_data).to_string(index=False))
 
     print(f"\nCleaned dataset saved at:\n{CLEANED_FILE}")
-
+    print(f"Column statistics saved at:\n{COLUMN_STATS_FILE}")
     print("\nEvidence saved in outputs folder.")
 
 

@@ -47,7 +47,11 @@ def main():
     plt.close()
 
     print("\n========== FINAL MODEL COMPARISON ==========")
+    print("Task: classify each transaction as Purchase or Return.")
+    print("Scores are fractions from 0 to 1; precision, recall, and F1 use weighted class averages.")
     print(results_df[["model", "accuracy", "precision", "recall", "f1_score"]].to_string(index=False))
+    print("\nMetric meanings: accuracy = correct predictions; precision = correctness of predicted classes;")
+    print("recall = correctly found actual classes; F1 = harmonic mean of precision and recall.")
     print("\nAll model runs completed.")
     print(f"Results and graphs saved in: {OUTPUT_DIR}")
 
