@@ -1,0 +1,38 @@
+﻿# Retail-Mind
+
+Retail-Mind analyzes the UCI Online Retail II Excel workbook and creates an HTML report with data-quality summaries, charts, and purchase/return classification results.
+
+## Requirements
+
+- Python 3
+- `pandas`, `numpy`, `scikit-learn`, `matplotlib`, `seaborn`, and `openpyxl`
+- `tkinter` for the workbook selection dialog (usually included with standard Python installations)
+
+Install the Python packages with:
+
+```sh
+python -m pip install pandas numpy scikit-learn matplotlib seaborn openpyxl
+```
+
+## Run
+
+Run either script from the project directory:
+
+```sh
+python retailmind.py
+```
+
+or:
+
+```sh
+python cln_retailmind.py
+```
+
+Choose the original UCI Online Retail II `.xlsx` workbook in the file dialog. For automated runs, set `RETAIL_DATA_PATH` to the workbook path before launching a script.
+
+## Outputs
+
+- `retailmind.py` writes `result.html` in the project directory.
+- `cln_retailmind.py` writes `clnresult.html` and also saves cleaned data as `cleaned_retail_data.xlsx` in the project directory.
+
+The scripts use the same analysis approach; the cleaned variant additionally exports the cleaned workbook. Both HTML reports are standalone and include their charts.

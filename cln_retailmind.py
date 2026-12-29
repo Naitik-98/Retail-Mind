@@ -2,7 +2,7 @@
 
 Run this file in Visual Studio or from a terminal. A file picker asks for the
 original UCI Online Retail II XLSX. Results and embedded charts are written to
-result.html in this script's folder. Required packages: pandas, numpy,
+clnresult.html in this script's folder. Required packages: pandas, numpy,
 scikit-learn, matplotlib, seaborn, and openpyxl.
 """
 
@@ -47,7 +47,7 @@ MAX_TRAIN_ROWS = 20_000
 MAX_EVALUATION_ROWS = 10_000
 RETURN_LABEL = "Return"
 PURCHASE_LABEL = "Purchase"
-RESULT_FILE = Path(__file__).resolve().parent / "result.html"
+RESULT_FILE = Path(__file__).resolve().parent / "clnresult.html"
 CLEANED_FILE = Path(__file__).resolve().parent / "cleaned_retail_data.xlsx"
 
 sns.set_theme(style="whitegrid")
@@ -145,13 +145,6 @@ def main():
                 flush=True,
             )
 
-    sheet_table = pd.DataFrame(
-        {
-            "Sheet": list(sheets),
-            "Rows": [len(frame) for frame in sheets.values()],
-            "Columns": [len(frame.columns) for frame in sheets.values()],
-        }
-    )
     raw_data = pd.concat(
         [frame.assign(SourceSheet=name) for name, frame in sheets.items()],
         ignore_index=True,
@@ -165,56 +158,21 @@ def main():
     if missing_columns:
         raise ValueError(f"Required source columns are missing: {sorted(missing_columns)}")
 
-    quality_table = pd.DataFrame(
-        {
-            "Missing rows": raw_data.isna().sum(),
-            "Missing percent": (raw_data.isna().mean() * 100).round(2),
-            "Unique values": raw_data.nunique(dropna=True),
-        }
-    ).sort_values("Missing rows", ascending=False)
     duplicate_count = int(
         raw_data.drop(columns=["SourceSheet"], errors="ignore").duplicated().sum()
     )
     raw_quantity = pd.to_numeric(raw_data["Quantity"], errors="coerce")
+    raw_price = pd.to_numeric(raw_data["Price"], errors="coerce")
     raw_dates = pd.to_datetime(raw_data["InvoiceDate"], errors="coerce")
-    raw_labels = pd.Series(
-        np.where(raw_quantity < 0, RETURN_LABEL, PURCHASE_LABEL),
-        index=raw_data.index,
-        name="TransactionType",
+    invalid_quantity_values = int(
+        (raw_data["Quantity"].notna() & raw_quantity.isna()).sum()
     )
-    raw_class_counts = raw_labels.value_counts().reindex(
-        [PURCHASE_LABEL, RETURN_LABEL], fill_value=0
+    invalid_price_values = int(
+        (raw_data["Price"].notna() & raw_price.isna()).sum()
     )
-
-    figures = []
-    fig, axes = plt.subplots(2, 2, figsize=(15, 10))
-    raw_class_counts.plot(
-        kind="bar", ax=axes[0, 0], color=["steelblue", "indianred"]
+    invalid_date_values = int(
+        (raw_data["InvoiceDate"].notna() & raw_dates.isna()).sum()
     )
-    axes[0, 0].set(title="Recorded transaction labels", xlabel="Label", ylabel="Rows")
-    axes[0, 0].tick_params(axis="x", rotation=0)
-    raw_data.isna().mean().mul(100).sort_values(ascending=False).head(10).plot(
-        kind="bar", ax=axes[0, 1], color="darkorange"
-    )
-    axes[0, 1].set(title="Missing values by field (top 10)", xlabel="Field", ylabel="Missing (%)")
-    axes[0, 1].tick_params(axis="x", rotation=45)
-    raw_quantity.dropna().clip(lower=-100, upper=100).hist(
-        bins=50, ax=axes[1, 0], color="slateblue"
-    )
-    axes[1, 0].set(
-        title="Quantity distribution (display clipped at ±100)",
-        xlabel="Quantity",
-        ylabel="Rows",
-    )
-    if "Country" in raw_data.columns:
-        raw_data["Country"].value_counts().head(10).sort_values().plot(
-            kind="barh", ax=axes[1, 1], color="seagreen"
-        )
-        axes[1, 1].set(title="Top 10 countries", xlabel="Rows", ylabel="Country")
-    else:
-        axes[1, 1].axis("off")
-    plt.tight_layout()
-    figures.append(("Original data overview", figure_as_html(fig)))
 
     data = raw_data.copy()
     data["Quantity"] = pd.to_numeric(data["Quantity"], errors="coerce")
@@ -234,6 +192,8 @@ def main():
 
     negative_price_removed = int(data["Price"].lt(0).sum())
     data = data.loc[data["Price"] >= 0].copy()
+    zero_price_removed = int(data["Price"].eq(0).sum())
+    data = data.loc[data["Price"] > 0].copy()
     data["TransactionType"] = np.where(
         data["Quantity"] < 0, RETURN_LABEL, PURCHASE_LABEL
     )
@@ -241,8 +201,18 @@ def main():
     data["Month"] = data["InvoiceDate"].dt.month
     data["DayOfWeek"] = data["InvoiceDate"].dt.dayofweek
     data["Hour"] = data["InvoiceDate"].dt.hour
-    if "Country" not in data.columns:
+    country_column_added = "Country" not in data.columns
+    if country_column_added:
+        country_missing_filled = len(data)
+        country_blank_filled = 0
         data["Country"] = "Unknown"
+    else:
+        country_missing_filled = int(data["Country"].isna().sum())
+        country_blank_mask = (
+            data["Country"].notna()
+            & data["Country"].astype(str).str.strip().eq("")
+        )
+        country_blank_filled = int(country_blank_mask.sum())
     data["Country"] = (
         data["Country"]
         .fillna("Unknown")
@@ -251,46 +221,111 @@ def main():
         .replace("", "Unknown")
     )
 
-    clean_counts = data["TransactionType"].value_counts().reindex(
-        [PURCHASE_LABEL, RETURN_LABEL], fill_value=0
-    )
+    quantity_zero_retained = int(data["Quantity"].eq(0).sum())
+    return_rows_retained = int(data["Quantity"].lt(0).sum())
+    extreme_quantity_retained = int(data["Quantity"].abs().gt(100).sum())
     cleaning_table = pd.DataFrame(
         {
             "Check/action": [
                 "Original rows",
                 "Exact duplicate rows removed",
-                "Rows missing required fields removed",
+                "Rows missing or invalid in required fields removed",
                 "Rows with negative price removed",
-                "Rows retained",
-                "Zero-price rows retained",
+                "Zero-price rows removed (no-charge lines)",
+                "Rows retained in Cleaned Data",
+                "Missing Country values filled with Unknown",
+                "Blank Country values filled with Unknown",
+                "Zero-quantity rows retained (labeled Purchase)",
+                "Negative-quantity rows retained (labeled Return)",
+                "Rows with absolute Quantity over 100 retained",
             ],
             "Count": [
                 original_rows,
                 duplicates_removed,
                 missing_required_removed,
                 negative_price_removed,
+                zero_price_removed,
                 len(data),
-                int(data["Price"].eq(0).sum()),
+                country_missing_filled,
+                country_blank_filled,
+                quantity_zero_retained,
+                return_rows_retained,
+                extreme_quantity_retained,
             ],
         }
     )
 
-    data.to_excel(CLEANED_FILE, index=False)
-    print(f"Saved cleaned data: {CLEANED_FILE}", flush=True)
+    with pd.ExcelWriter(CLEANED_FILE, engine="openpyxl") as writer:
+        data.to_excel(writer, sheet_name="Cleaned Data", index=False)
+    print(f"Saved cleaned data: {CLEANED_FILE} (Cleaned Data sheet)", flush=True)
+
+    clean_data = pd.read_excel(
+        CLEANED_FILE,
+        sheet_name="Cleaned Data",
+        dtype={"Invoice": str},
+        parse_dates=["InvoiceDate"],
+    )
+    print(
+        f"Reloaded {len(clean_data):,} rows from the cleaned worksheet for analysis.",
+        flush=True,
+    )
+
+    cleaned_sheet_table = pd.DataFrame(
+        [{"Sheet": "Cleaned Data", "Rows": len(clean_data), "Columns": len(clean_data.columns)}]
+    )
+    clean_profile = clean_data.drop(columns=["SourceSheet"], errors="ignore")
+    quality_table = pd.DataFrame(
+        {
+            "Missing rows": clean_profile.isna().sum(),
+            "Missing percent": (clean_profile.isna().mean() * 100).round(2),
+            "Unique values": clean_profile.nunique(dropna=True),
+        }
+    ).sort_values("Missing rows", ascending=False)
+    clean_dates = clean_data["InvoiceDate"]
+    clean_class_counts = clean_data["TransactionType"].value_counts().reindex(
+        [PURCHASE_LABEL, RETURN_LABEL], fill_value=0
+    )
+
+    figures = []
+    fig, axes = plt.subplots(2, 2, figsize=(15, 10))
+    clean_class_counts.plot(
+        kind="bar", ax=axes[0, 0], color=["steelblue", "indianred"]
+    )
+    axes[0, 0].set(title="Cleaned transaction labels", xlabel="Label", ylabel="Rows")
+    axes[0, 0].tick_params(axis="x", rotation=0)
+    clean_profile.isna().mean().mul(100).sort_values(ascending=False).head(10).plot(
+        kind="bar", ax=axes[0, 1], color="darkorange"
+    )
+    axes[0, 1].set(title="Missing values in cleaned data (top 10)", xlabel="Field", ylabel="Missing (%)")
+    axes[0, 1].tick_params(axis="x", rotation=45)
+    clean_data["Quantity"].clip(lower=-100, upper=100).hist(
+        bins=50, ax=axes[1, 0], color="slateblue"
+    )
+    axes[1, 0].set(
+        title="Cleaned quantity distribution (display clipped at ±100)",
+        xlabel="Quantity",
+        ylabel="Rows",
+    )
+    clean_data["Country"].value_counts().head(10).sort_values().plot(
+        kind="barh", ax=axes[1, 1], color="seagreen"
+    )
+    axes[1, 1].set(title="Top 10 countries in cleaned data", xlabel="Rows", ylabel="Country")
+    plt.tight_layout()
+    figures.append(("Cleaned data overview", figure_as_html(fig)))
 
     features = ["AbsQuantity", "Price", "Month", "DayOfWeek", "Hour", "Country"]
     numeric_features = ["AbsQuantity", "Price", "Month", "DayOfWeek", "Hour"]
     categorical_features = ["Country"]
-    X = data[features].copy()
-    y = data["TransactionType"].copy()
-    groups = data["Invoice"].astype(str).copy()
+    X = clean_data[features].copy()
+    y = clean_data["TransactionType"].copy()
+    groups = clean_data["Invoice"].astype(str).copy()
 
     outer_split = StratifiedGroupKFold(
         n_splits=5, shuffle=True, random_state=RANDOM_STATE
     )
     train_indices, test_indices = next(outer_split.split(X, y, groups))
-    train_all = data.iloc[train_indices].copy()
-    test_all = data.iloc[test_indices].copy()
+    train_all = clean_data.iloc[train_indices].copy()
+    test_all = clean_data.iloc[test_indices].copy()
     if not set(train_all["Invoice"].astype(str)).isdisjoint(
         set(test_all["Invoice"].astype(str))
     ):
@@ -477,44 +512,77 @@ def main():
         "These results classify recorded transactions using fields available in each "
         "row. They do not predict future returns.",
         "The label is defined by Quantity sign. Exact duplicates and rows with invalid "
-        "required values were removed; zero prices and extreme quantities were retained.",
+        "required values were removed; zero-price no-charge lines were also excluded, "
+        "while extreme quantities were retained.",
         "Training was balanced only within training partitions, while validation and "
         "test rows retain natural prevalence. Test evaluation uses a capped random "
-        "sample of invoice groups held out from training.",
+        "sample of rows from invoice groups held out from training.",
         "Low Return precision means many predicted Returns may be false positives. "
         "The models and selected features are not ready for operational decisions "
         "without further feature and threshold investigation.",
     ]
 
     report_sections = [
-        "<h1>Retail-Mind: Purchase vs Return Results</h1>",
+        "<h1>Retail-Mind: Purchase vs Return Results (Cleaned Data)</h1>",
         "<p>Source: UCI Online Retail II. The task is retrospective classification "
-        "of recorded transaction rows; Return is defined as Quantity &lt; 0. "
+        "of cleaned transaction rows; Return is defined as Quantity &lt; 0. "
         "This is not future-return prediction.</p>",
-        f"<p><b>Workbook:</b> {workbook_path.name} &nbsp; <b>Run time:</b> "
-        f"{pd.Timestamp.now():%Y-%m-%d %H:%M}</p>",
-        "<h2>Workbook sheets</h2>",
-        sheet_table.to_html(index=False, border=0),
-        "<h2>Original-data quality profile</h2>",
-        f"<p>Rows × columns: {len(raw_data):,} × {len(raw_data.columns)}; "
-        f"exact duplicates: {duplicate_count:,}; date coverage: "
-        f"{raw_dates.min()} to {raw_dates.max()}.</p>",
+        f"<p><b>Source workbook:</b> {workbook_path.name} &nbsp; "
+        f"<b>Cleaned data:</b> {CLEANED_FILE.name} &gt; Cleaned Data &nbsp; "
+        f"<b>Run time:</b> {pd.Timestamp.now():%Y-%m-%d %H:%M}</p>",
+        "<h2>Analyzed clean worksheet</h2>",
+        cleaned_sheet_table.to_html(index=False, border=0),
+        "<h2>Cleaned-data quality profile</h2>",
+        f"<p>Rows × columns: {len(clean_data):,} × {len(clean_data.columns)}; "
+        f"date coverage: {clean_dates.min()} to {clean_dates.max()}.</p>",
         quality_table.to_html(border=0),
-        "<h2>Data overview charts</h2>",
+        "<h2>Cleaned-data overview charts</h2>",
         figures[0][1],
-        "<h2>In-memory preprocessing summary</h2>",
+        "<h2>Preprocessing and data-cleaning audit</h2>",
+        "<p>The source workbook was concatenated across its worksheets. Exact "
+        "duplicates were identified without the SourceSheet label; the first copy "
+        "was kept. Required fields are Invoice, StockCode, Quantity, InvoiceDate, "
+        "and Price. Non-empty Quantity and Price values were converted to numbers, "
+        "and InvoiceDate values were parsed as dates; missing or unparseable required "
+        "values were removed. Negative prices and zero-price no-charge lines were "
+        "removed separately. Missing or blank Country values were replaced with "
+        "Unknown. Counts for invalid source cells are shown "
+        "separately below and may overlap with each other or with duplicate rows.</p>",
         cleaning_table.to_html(index=False, border=0),
-        "<p>Negative quantities are kept and define Returns. Quantity itself is not "
-        "a model input. Country is one-hot encoded; customer ID, invoice ID, product "
-        "code, and description are excluded from model inputs.</p>",
+        "<h3>Invalid source values detected before filtering</h3>",
+        pd.DataFrame(
+            {
+                "Field": ["Quantity", "Price", "InvoiceDate"],
+                "Non-empty values that failed conversion": [
+                    invalid_quantity_values,
+                    invalid_price_values,
+                    invalid_date_values,
+                ],
+            }
+        ).to_html(index=False, border=0),
+        "<p>Negative quantities are retained and define Returns; zero quantities "
+        "are retained and labeled Purchase. Zero-price lines are removed because they "
+        "have no transaction value for this paid retail analysis. Quantities with "
+        "absolute value over 100 are retained. The ±100 quantity clipping applies only to the "
+        "cleaned-data histogram for display; it does not alter cleaned values. No "
+        "upper-price or quantity outlier filter is applied. The classifier uses "
+        "absolute quantity and derived date fields, with Country one-hot encoded; "
+        "customer ID, invoice ID, product code, description, and raw Quantity are "
+        "not model inputs.</p>",
+        "<p>All quality profiles, overview charts, model features, labels, invoice-group "
+        "splits, validation, and final evaluation below use rows reloaded from the "
+        "Cleaned Data worksheet in "
+        f"{CLEANED_FILE.name}.</p>",
         "<h2>Validation settings comparison</h2>",
         "<p>Settings are selected by Return F1 on validation data; the final test "
         "partition is not used for selection.</p>",
         validation_table.round(4).to_html(index=False, border=0),
         "<h2>Final holdout metrics</h2>",
-        f"<p>Cleaned rows: {len(data):,}; training invoice groups: {len(train_all):,} "
-        f"rows; held-out test invoice groups: {len(test_all):,} rows. The balanced "
-        f"model-training sample contains {len(train_sample):,} rows. Validation sample: "
+        f"<p>Cleaned rows: {len(clean_data):,}; training partition: "
+        f"{len(train_all):,} rows across {train_all['Invoice'].nunique():,} invoices; "
+        f"held-out test partition: {len(test_all):,} rows across "
+        f"{test_all['Invoice'].nunique():,} invoices. The balanced model-training "
+        f"sample contains {len(train_sample):,} rows. Validation sample: "
         f"{len(validation_data):,}; final test sample: {len(test_sample):,}. "
         f"Return prevalence: cleaned data {y.eq(RETURN_LABEL).mean():.2%}; "
         f"test sample {y_test_final.eq(RETURN_LABEL).mean():.2%}.</p>",
